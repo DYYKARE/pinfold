@@ -379,12 +379,19 @@ async function canCapturePreviews(settings) {
   }
 }
 
+const PREVIEW_LOAD_TIMEOUT_MS = 4000;
+
 async function capturePreviewImages(targetTabs, windowId, activeTab) {
   for (const t of targetTabs) {
+    // A sleeping tab would reload in full when activated, so the screenshot
+    // would be blank or half-drawn, and it's about to be closed anyway.
+    // Leave it without a preview.
+    if (t.discarded) continue;
     try {
       await chrome.tabs.update(t.id, { active: true });
       // Chrome allows at most 2 captureVisibleTab calls per second.
       await new Promise(r => setTimeout(r, 550));
+      await waitForTabLoaded(t.id, PREVIEW_LOAD_TIMEOUT_MS);
       const screenshot = await chrome.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 35 });
       if (screenshot) {
         t.previewImage = screenshot;
@@ -400,6 +407,33 @@ async function capturePreviewImages(targetTabs, windowId, activeTab) {
     } catch (e) {
     }
   }
+}
+
+// Resolves once the tab reports status "complete", or after timeoutMs,
+// whichever comes first. A tab that can't be read counts as loaded, so the
+// caller still tries its screenshot.
+async function waitForTabLoaded(tabId, timeoutMs) {
+  await new Promise(resolve => {
+    let done = false;
+    let timer;
+    const listener = (id, changeInfo) => {
+      if (id === tabId && changeInfo.status === 'complete') finish();
+    };
+    function finish() {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(listener);
+      resolve();
+    }
+    // Listen first, so a load that finishes while we read the tab isn't missed.
+    chrome.tabs.onUpdated.addListener(listener);
+    timer = setTimeout(finish, timeoutMs);
+    chrome.tabs.get(tabId).then(
+      current => { if (!current || current.status === 'complete') finish(); },
+      () => finish()
+    );
+  });
 }
 
 // An excluded entry may hold a bare domain ("youtube.com"), a host with a port
